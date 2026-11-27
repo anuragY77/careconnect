@@ -22,4 +22,9 @@ public interface ProviderAvailabilityRepository extends JpaRepository<ProviderAv
         + "and a.startTime < :to and a.endTime > :from order by a.startTime")
     List<ProviderAvailability> findActiveInRange(@Param("providerId") Long providerId, @Param("from") Instant from,
                                                  @Param("to") Instant to);
+
+    @Query("select a from ProviderAvailability a where a.providerId = :providerId "
+        + "and a.status = com.careconnect.scheduling.domain.AvailabilityStatus.ACTIVE "
+        + "and a.startTime <= :moment and a.endTime > :moment")
+    List<ProviderAvailability> findActiveCovering(@Param("providerId") Long providerId, @Param("moment") Instant moment);
 }
