@@ -6,6 +6,7 @@ import java.util.List;
 
 import com.careconnect.auth.service.ProviderDirectory;
 import com.careconnect.scheduling.service.AvailabilityService;
+import com.careconnect.scheduling.service.SlotService;
 
 import jakarta.validation.Valid;
 
@@ -27,10 +28,13 @@ public class ProviderAvailabilityController {
 
     private final ProviderDirectory providers;
     private final AvailabilityService availability;
+    private final SlotService slots;
 
-    public ProviderAvailabilityController(ProviderDirectory providers, AvailabilityService availability) {
+    public ProviderAvailabilityController(ProviderDirectory providers, AvailabilityService availability,
+                                          SlotService slots) {
         this.providers = providers;
         this.availability = availability;
+        this.slots = slots;
     }
 
     @GetMapping
@@ -45,6 +49,14 @@ public class ProviderAvailabilityController {
                                            @RequestParam(required = false) Instant from,
                                            @RequestParam(required = false) Instant to) {
         return availability.list(providerId, from, to).stream().map(AvailabilityResponse::from).toList();
+    }
+
+    @GetMapping("/{providerId}/slots")
+    @SchedulingViewer
+    public List<SlotResponse> slots(@PathVariable long providerId,
+                                    @RequestParam(required = false) Instant from,
+                                    @RequestParam(required = false) Instant to) {
+        return slots.list(providerId, from, to).stream().map(SlotResponse::from).toList();
     }
 
     @PostMapping("/{providerId}/availability")
