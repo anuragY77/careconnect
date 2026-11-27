@@ -50,9 +50,19 @@ class ProviderAvailabilityApiIntegrationTest {
     @Autowired
     private PasswordEncoder encoder;
 
+    private long newPatient() throws Exception {
+        String body = "{\"firstName\":\"Asha\",\"lastName\":\"Av" + UUID.randomUUID().toString().replace("-", "").substring(0, 10)
+            + "\",\"dateOfBirth\":\"1990-05-17\",\"sex\":\"FEMALE\"}";
+        String created = mvc.perform(post("/api/patients").header("Authorization", login(Role.RECEPTIONIST).token())
+                .contentType(MediaType.APPLICATION_JSON).content(body))
+            .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        return ((Number) JsonPath.read(created, "$.patientId")).longValue();
+    }
+
     private Login login(Role role) throws Exception {
         String name = "u" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
-        AppUser user = users.save(AppUser.create(name, encoder.encode(PASSWORD), "Dr " + name, name + "@example.org", role, null, false));
+        Long patientId = role == Role.PATIENT ? newPatient() : null;
+        AppUser user = users.save(AppUser.create(name, encoder.encode(PASSWORD), "Dr " + name, name + "@example.org", role, patientId, false));
         String json = "{\"username\":\"" + name + "\",\"password\":\"" + PASSWORD + "\"}";
         String body = mvc.perform(post("/api/auth/login").contentType(MediaType.APPLICATION_JSON).content(json))
             .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
