@@ -189,7 +189,7 @@ class AppointmentServiceIntegrationTest {
         long desk = newDesk();
         long doctor = newDoctorWithWindow(desk);
         AppointmentView first = service.book(desk, newPatient(), doctor, slot(1), null);
-        jdbc.update("update appointment set status = 'CANCELLED' where appointment_id = ?", first.appointmentId());
+        service.cancel(desk, first.appointmentId(), first.version(), "Patient asked");
 
         assertThat(slots.list(doctor, at(-1), at(6))).extracting(SlotView::startTime).contains(slot(1));
         assertThat(service.book(desk, newPatient(), doctor, slot(1), null).appointmentId()).isNotEqualTo(first.appointmentId());
