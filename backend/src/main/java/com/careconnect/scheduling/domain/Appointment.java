@@ -47,6 +47,18 @@ public class Appointment {
     @Column(name = "booked_by", nullable = false, updatable = false)
     private Long bookedBy;
 
+    @Column(name = "cancelled_reason", length = MAX_REASON_LENGTH)
+    private String cancelledReason;
+
+    @Column(name = "cancelled_at")
+    private Instant cancelledAt;
+
+    @Column(name = "cancelled_by")
+    private Long cancelledBy;
+
+    @Column(name = "late_cancellation", nullable = false)
+    private boolean lateCancellation;
+
     @Version
     @Column(name = "version", nullable = false)
     private long version;
@@ -62,9 +74,7 @@ public class Appointment {
 
     public static Appointment book(long patientId, long providerId, Instant slotStart, Instant slotEnd, String reason,
                                    long bookedBy) {
-        if (slotStart == null || slotEnd == null || !slotEnd.isAfter(slotStart)) {
-            throw new IllegalArgumentException("slot end must be after slot start");
-        }
+        requireSlot(slotStart, slotEnd);
         String cleaned = reason == null ? null : reason.trim();
         if (cleaned != null && cleaned.isEmpty()) {
             cleaned = null;
@@ -81,6 +91,44 @@ public class Appointment {
         a.status = AppointmentStatus.BOOKED;
         a.bookedBy = bookedBy;
         return a;
+    }
+
+    public void cancel(String cancelReason, Instant at, long by, boolean late) {
+        requireBooked();
+        String cleaned = cancelReason == null ? null : cancelReason.trim();
+        if (cleaned == null || cleaned.isEmpty()) {
+            throw new IllegalArgumentException("a cancellation reason is required");
+        }
+        if (cleaned.length() > MAX_REASON_LENGTH) {
+            throw new IllegalArgumentException("reason too long");
+        }
+        if (at == null) {
+            throw new IllegalArgumentException("cancellation time is required");
+        }
+        this.status = AppointmentStatus.CANCELLED;
+        this.cancelledReason = cleaned;
+        this.cancelledAt = at;
+        this.cancelledBy = by;
+        this.lateCancellation = late;
+    }
+
+    public void moveTo(Instant newStart, Instant newEnd) {
+        requireBooked();
+        requireSlot(newStart, newEnd);
+        this.slotStart = newStart;
+        this.slotEnd = newEnd;
+    }
+
+    private void requireBooked() {
+        if (status != AppointmentStatus.BOOKED) {
+            throw new IllegalStateException("only a booked appointment can change");
+        }
+    }
+
+    private static void requireSlot(Instant start, Instant end) {
+        if (start == null || end == null || !end.isAfter(start)) {
+            throw new IllegalArgumentException("slot end must be after slot start");
+        }
     }
 
     @PrePersist
@@ -103,6 +151,10 @@ public class Appointment {
     public String getReason() { return reason; }
     public AppointmentStatus getStatus() { return status; }
     public Long getBookedBy() { return bookedBy; }
+    public String getCancelledReason() { return cancelledReason; }
+    public Instant getCancelledAt() { return cancelledAt; }
+    public Long getCancelledBy() { return cancelledBy; }
+    public boolean isLateCancellation() { return lateCancellation; }
     public long getVersion() { return version; }
     public Instant getCreatedAt() { return createdAt; }
     public Instant getUpdatedAt() { return updatedAt; }
