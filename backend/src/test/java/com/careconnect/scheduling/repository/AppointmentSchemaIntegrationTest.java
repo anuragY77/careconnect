@@ -45,6 +45,12 @@ class AppointmentSchemaIntegrationTest {
             + "values (?, ?, ?::timestamptz, ?::timestamptz, ?, ?)", patient, provider, start, end, status, provider);
     }
 
+    private void insertCancelled(long patient, long provider, String start, String end) {
+        jdbc.update("insert into appointment (patient_id, provider_id, slot_start, slot_end, status, booked_by, "
+            + "cancelled_reason, cancelled_at, cancelled_by) values (?, ?, ?::timestamptz, ?::timestamptz, 'CANCELLED', ?, "
+            + "'Patient asked', now(), ?)", patient, provider, start, end, provider, provider);
+    }
+
     private int count(long provider) {
         return jdbc.queryForObject("select count(*) from appointment where provider_id = ?", Integer.class, provider);
     }
@@ -87,7 +93,7 @@ class AppointmentSchemaIntegrationTest {
     @Test
     void cancelledAndNoShowRowsDoNotBlockTheSlot() {
         long doctor = newDoctor();
-        insert(newPatient(), doctor, "2030-01-07T09:00:00Z", "2030-01-07T09:30:00Z", "CANCELLED");
+        insertCancelled(newPatient(), doctor, "2030-01-07T09:00:00Z", "2030-01-07T09:30:00Z");
         insert(newPatient(), doctor, "2030-01-07T09:00:00Z", "2030-01-07T09:30:00Z", "NO_SHOW");
 
         insert(newPatient(), doctor, "2030-01-07T09:00:00Z", "2030-01-07T09:30:00Z", "BOOKED");
@@ -124,5 +130,42 @@ class AppointmentSchemaIntegrationTest {
 
         assertThatThrownBy(() -> insert(999_999_999L, doctor, "2030-01-07T09:00:00Z", "2030-01-07T09:30:00Z", "BOOKED"))
             .isInstanceOf(DataIntegrityViolationException.class);
+    }
+
+    @Test
+    void aCancelledRowNeedsAReasonATimeAndAnActor() {
+        long doctor = newDoctor();
+        long patient = newPatient();
+
+        assertThatThrownBy(() -> insert(patient, doctor, "2030-01-07T09:00:00Z", "2030-01-07T09:30:00Z", "CANCELLED"))
+            .isInstanceOf(DataIntegrityViolationException.class);
+        assertThatThrownBy(() -> jdbc.update("insert into appointment (patient_id, provider_id, slot_start, slot_end, status, "
+            + "booked_by, cancelled_reason, cancelled_at, cancelled_by) values (?, ?, '2030-01-07T09:00:00Z', "
+            + "'2030-01-07T09:30:00Z', 'CANCELLED', ?, '   ', now(), ?)", patient, doctor, doctor, doctor))
+            .isInstanceOf(DataIntegrityViolationException.class);
+    }
+
+    @Test
+    void aRowThatIsNotCancelledCannotCarryCancellationData() {
+        long doctor = newDoctor();
+        long patient = newPatient();
+
+        assertThatThrownBy(() -> jdbc.update("insert into appointment (patient_id, provider_id, slot_start, slot_end, status, "
+            + "booked_by, cancelled_reason) values (?, ?, '2030-01-07T09:00:00Z', '2030-01-07T09:30:00Z', 'BOOKED', ?, 'x')",
+            patient, doctor, doctor)).isInstanceOf(DataIntegrityViolationException.class);
+        assertThatThrownBy(() -> jdbc.update("insert into appointment (patient_id, provider_id, slot_start, slot_end, status, "
+            + "booked_by, late_cancellation) values (?, ?, '2030-01-07T09:00:00Z', '2030-01-07T09:30:00Z', 'BOOKED', ?, true)",
+            patient, doctor, doctor)).isInstanceOf(DataIntegrityViolationException.class);
+    }
+
+    @Test
+    void aLateCancellationFlagIsAllowedOnACancelledRow() {
+        long doctor = newDoctor();
+        insertCancelled(newPatient(), doctor, "2030-01-07T09:00:00Z", "2030-01-07T09:30:00Z");
+
+        jdbc.update("update appointment set late_cancellation = true where provider_id = ?", doctor);
+
+        assertThat(jdbc.queryForObject("select late_cancellation from appointment where provider_id = ?", Boolean.class, doctor))
+            .isTrue();
     }
 }
