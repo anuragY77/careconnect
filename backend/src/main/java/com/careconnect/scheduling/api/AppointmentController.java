@@ -3,6 +3,7 @@ package com.careconnect.scheduling.api;
 import java.net.URI;
 
 import com.careconnect.scheduling.service.AppointmentService;
+import com.careconnect.scheduling.service.CheckInResult;
 
 import jakarta.validation.Valid;
 
@@ -63,5 +64,14 @@ public class AppointmentController {
         return ResponseEntity.ok().header(HttpHeaders.CACHE_CONTROL, "no-store")
             .body(AppointmentResponse.from(appointments.cancel(Long.parseLong(jwt.getSubject()), appointmentId,
                 request.version(), request.reason())));
+    }
+
+    @PostMapping("/{appointmentId}/check-in")
+    @SchedulingStaff
+    public ResponseEntity<CheckInResponse> checkIn(@PathVariable long appointmentId,
+                                                   @Valid @RequestBody CheckInRequest request,
+                                                   @AuthenticationPrincipal Jwt jwt) {
+        CheckInResult result = appointments.checkIn(Long.parseLong(jwt.getSubject()), appointmentId, request.version());
+        return ResponseEntity.ok().header(HttpHeaders.CACHE_CONTROL, "no-store").body(CheckInResponse.from(result));
     }
 }
