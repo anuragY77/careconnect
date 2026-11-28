@@ -34,6 +34,8 @@ careconnect:
     ip-window-minutes: ${LOGIN_IP_WINDOW_MINUTES:15}
   scheduling:
     late-cancel-hours: ${SCHEDULING_LATE_CANCEL_HOURS:24}
+    check-in-early-minutes: ${SCHEDULING_CHECK_IN_EARLY_MINUTES:60}
+    check-in-late-minutes: ${SCHEDULING_CHECK_IN_LATE_MINUTES:120}
   frontend:
     # Where the web app is served from. Login, refresh and logout reject browser requests from any other origin.
     origin: ${FRONTEND_ORIGIN:http://localhost:8080}
