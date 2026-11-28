@@ -14,6 +14,7 @@ import com.careconnect.common.error.ErrorCode;
 import com.careconnect.patient.service.PatientDirectory;
 import com.careconnect.patient.service.PatientRef;
 import com.careconnect.scheduling.domain.Appointment;
+import com.careconnect.scheduling.domain.AppointmentStatus;
 import com.careconnect.scheduling.domain.ProviderAvailability;
 import com.careconnect.scheduling.repository.AppointmentRepository;
 import com.careconnect.scheduling.repository.ProviderAvailabilityRepository;
@@ -30,15 +31,18 @@ public class AppointmentService {
     private final ProviderAvailabilityRepository availability;
     private final ProviderDirectory providers;
     private final PatientDirectory patients;
+    private final LateCancellationPolicy lateCancellation;
     private final AuditService audit;
     private final Clock clock;
 
     public AppointmentService(AppointmentRepository appointments, ProviderAvailabilityRepository availability,
-                              ProviderDirectory providers, PatientDirectory patients, AuditService audit, Clock clock) {
+                              ProviderDirectory providers, PatientDirectory patients,
+                              LateCancellationPolicy lateCancellation, AuditService audit, Clock clock) {
         this.appointments = appointments;
         this.availability = availability;
         this.providers = providers;
         this.patients = patients;
+        this.lateCancellation = lateCancellation;
         this.audit = audit;
         this.clock = clock;
     }
@@ -68,16 +72,7 @@ public class AppointmentService {
         if (appointments.existsHoldingOverlapping(providerId, slotStart, slotEnd)) {
             throw slotTaken();
         }
-        Appointment saved;
-        try {
-            saved = appointments.saveAndFlush(
-                Appointment.book(patientId, providerId, slotStart, slotEnd, cleanedReason, actingUserId));
-        } catch (RuntimeException e) {
-            if (isOverlap(e)) {
-                throw slotTaken();
-            }
-            throw e;
-        }
+        Appointment saved = flush(Appointment.book(patientId, providerId, slotStart, slotEnd, cleanedReason, actingUserId));
         audit.record(AuditEntry.of(AuditAction.APPOINTMENT_BOOKED, AuditOutcome.SUCCESS)
             .on("APPOINTMENT", saved.getId())
             .patient(patientId)
@@ -87,10 +82,99 @@ public class AppointmentService {
         return AppointmentView.from(saved);
     }
 
+    @Transactional
+    public AppointmentView reschedule(long actingUserId, long appointmentId, long expectedVersion, Instant newSlotStart) {
+        Appointment appointment = load(appointmentId);
+        requireVersion(appointment, expectedVersion);
+        requireBooked(appointment, "rescheduled");
+        if (newSlotStart == null) {
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, "The new slot start is required.");
+        }
+        if (providers.find(appointment.getProviderId()).isEmpty()) {
+            throw new ApiException(ErrorCode.BUSINESS_RULE_VIOLATION, "The provider is no longer available.");
+        }
+        if (newSlotStart.isBefore(clock.instant())) {
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, "The slot has already started.");
+        }
+        if (newSlotStart.equals(appointment.getSlotStart())) {
+            throw new ApiException(ErrorCode.BUSINESS_RULE_VIOLATION, "The appointment is already at this slot.");
+        }
+        Instant newSlotEnd = offeredSlotEnd(appointment.getProviderId(), newSlotStart);
+        if (appointments.existsHoldingOverlappingExcluding(appointment.getProviderId(), newSlotStart, newSlotEnd,
+            appointment.getId())) {
+            throw slotTaken();
+        }
+        Instant previousStart = appointment.getSlotStart();
+        appointment.moveTo(newSlotStart, newSlotEnd);
+        flush(appointment);
+        audit.record(AuditEntry.of(AuditAction.APPOINTMENT_RESCHEDULED, AuditOutcome.SUCCESS)
+            .on("APPOINTMENT", appointment.getId())
+            .patient(appointment.getPatientId())
+            .detail("providerId", appointment.getProviderId())
+            .detail("slotStartBefore", previousStart.toString())
+            .detail("slotStartAfter", newSlotStart.toString()));
+        return AppointmentView.from(appointment);
+    }
+
+    @Transactional
+    public AppointmentView cancel(long actingUserId, long appointmentId, long expectedVersion, String reason) {
+        Appointment appointment = load(appointmentId);
+        requireVersion(appointment, expectedVersion);
+        requireBooked(appointment, "cancelled");
+        String cleaned = reason == null ? null : reason.trim();
+        if (cleaned == null || cleaned.isEmpty()) {
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, "A reason is required.");
+        }
+        if (cleaned.length() > Appointment.MAX_REASON_LENGTH) {
+            throw new ApiException(ErrorCode.VALIDATION_FAILED,
+                "The reason can be at most " + Appointment.MAX_REASON_LENGTH + " characters.");
+        }
+        Instant now = clock.instant();
+        boolean late = lateCancellation.isLate(now, appointment.getSlotStart());
+        appointment.cancel(cleaned, now, actingUserId, late);
+        flush(appointment);
+        audit.record(AuditEntry.of(AuditAction.APPOINTMENT_CANCELLED, AuditOutcome.SUCCESS)
+            .on("APPOINTMENT", appointment.getId())
+            .patient(appointment.getPatientId())
+            .detail("providerId", appointment.getProviderId())
+            .detail("slotStart", appointment.getSlotStart().toString())
+            .detail("lateCancellation", late));
+        return AppointmentView.from(appointment);
+    }
+
     @Transactional(readOnly = true)
     public AppointmentView get(long appointmentId) {
-        return appointments.findById(appointmentId).map(AppointmentView::from)
+        return AppointmentView.from(load(appointmentId));
+    }
+
+    private Appointment load(long appointmentId) {
+        return appointments.findById(appointmentId)
             .orElseThrow(() -> new ApiException(ErrorCode.RESOURCE_NOT_FOUND, "Appointment not found."));
+    }
+
+    private static void requireVersion(Appointment appointment, long expectedVersion) {
+        if (appointment.getVersion() != expectedVersion) {
+            throw new ApiException(ErrorCode.OPTIMISTIC_LOCK_CONFLICT,
+                "The appointment was changed by someone else. Reload it and try again.");
+        }
+    }
+
+    private static void requireBooked(Appointment appointment, String action) {
+        if (appointment.getStatus() != AppointmentStatus.BOOKED) {
+            throw new ApiException(ErrorCode.BUSINESS_RULE_VIOLATION,
+                "Only a booked appointment can be " + action + ".");
+        }
+    }
+
+    private Appointment flush(Appointment appointment) {
+        try {
+            return appointments.saveAndFlush(appointment);
+        } catch (RuntimeException e) {
+            if (isOverlap(e)) {
+                throw slotTaken();
+            }
+            throw e;
+        }
     }
 
     private Instant offeredSlotEnd(long providerId, Instant slotStart) {
