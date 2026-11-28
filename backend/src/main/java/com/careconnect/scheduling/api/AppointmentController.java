@@ -44,4 +44,24 @@ public class AppointmentController {
         return ResponseEntity.ok().header(HttpHeaders.CACHE_CONTROL, "no-store")
             .body(AppointmentResponse.from(appointments.get(appointmentId)));
     }
+
+    @PostMapping("/{appointmentId}/reschedule")
+    @SchedulingStaff
+    public ResponseEntity<AppointmentResponse> reschedule(@PathVariable long appointmentId,
+                                                          @Valid @RequestBody RescheduleAppointmentRequest request,
+                                                          @AuthenticationPrincipal Jwt jwt) {
+        return ResponseEntity.ok().header(HttpHeaders.CACHE_CONTROL, "no-store")
+            .body(AppointmentResponse.from(appointments.reschedule(Long.parseLong(jwt.getSubject()), appointmentId,
+                request.version(), request.slotStart())));
+    }
+
+    @PostMapping("/{appointmentId}/cancel")
+    @SchedulingStaff
+    public ResponseEntity<AppointmentResponse> cancel(@PathVariable long appointmentId,
+                                                      @Valid @RequestBody CancelAppointmentRequest request,
+                                                      @AuthenticationPrincipal Jwt jwt) {
+        return ResponseEntity.ok().header(HttpHeaders.CACHE_CONTROL, "no-store")
+            .body(AppointmentResponse.from(appointments.cancel(Long.parseLong(jwt.getSubject()), appointmentId,
+                request.version(), request.reason())));
+    }
 }
