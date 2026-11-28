@@ -18,6 +18,13 @@ public interface AppointmentRepository extends JpaRepository<Appointment, Long> 
     boolean existsHoldingOverlapping(@Param("providerId") Long providerId, @Param("start") Instant start,
                                      @Param("end") Instant end);
 
+    @Query("select count(a) > 0 from Appointment a where a.providerId = :providerId and a.id <> :excludedId "
+        + "and a.status not in (com.careconnect.scheduling.domain.AppointmentStatus.CANCELLED, "
+        + "com.careconnect.scheduling.domain.AppointmentStatus.NO_SHOW) "
+        + "and a.slotStart < :end and a.slotEnd > :start")
+    boolean existsHoldingOverlappingExcluding(@Param("providerId") Long providerId, @Param("start") Instant start,
+                                              @Param("end") Instant end, @Param("excludedId") Long excludedId);
+
     @Query("select a from Appointment a where a.providerId = :providerId "
         + "and a.status not in (com.careconnect.scheduling.domain.AppointmentStatus.CANCELLED, "
         + "com.careconnect.scheduling.domain.AppointmentStatus.NO_SHOW) "
