@@ -112,6 +112,11 @@ public class Appointment {
         this.lateCancellation = late;
     }
 
+    public void checkIn() {
+        requireBooked();
+        this.status = AppointmentStatus.CHECKED_IN;
+    }
+
     public void moveTo(Instant newStart, Instant newEnd) {
         requireBooked();
         requireSlot(newStart, newEnd);
