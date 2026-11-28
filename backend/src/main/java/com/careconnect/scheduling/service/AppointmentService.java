@@ -3,12 +3,15 @@ package com.careconnect.scheduling.service;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 
 import com.careconnect.audit.domain.AuditAction;
 import com.careconnect.audit.domain.AuditOutcome;
 import com.careconnect.audit.service.AuditEntry;
 import com.careconnect.audit.service.AuditService;
 import com.careconnect.auth.service.ProviderDirectory;
+import com.careconnect.clinical.service.EncounterService;
+import com.careconnect.clinical.service.EncounterView;
 import com.careconnect.common.error.ApiException;
 import com.careconnect.common.error.ErrorCode;
 import com.careconnect.patient.service.PatientDirectory;
@@ -19,6 +22,7 @@ import com.careconnect.scheduling.domain.ProviderAvailability;
 import com.careconnect.scheduling.repository.AppointmentRepository;
 import com.careconnect.scheduling.repository.ProviderAvailabilityRepository;
 
+import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -32,17 +36,22 @@ public class AppointmentService {
     private final ProviderDirectory providers;
     private final PatientDirectory patients;
     private final LateCancellationPolicy lateCancellation;
+    private final CheckInPolicy checkInPolicy;
+    private final EncounterService encounters;
     private final AuditService audit;
     private final Clock clock;
 
     public AppointmentService(AppointmentRepository appointments, ProviderAvailabilityRepository availability,
                               ProviderDirectory providers, PatientDirectory patients,
-                              LateCancellationPolicy lateCancellation, AuditService audit, Clock clock) {
+                              LateCancellationPolicy lateCancellation, CheckInPolicy checkInPolicy,
+                              EncounterService encounters, AuditService audit, Clock clock) {
         this.appointments = appointments;
         this.availability = availability;
         this.providers = providers;
         this.patients = patients;
         this.lateCancellation = lateCancellation;
+        this.checkInPolicy = checkInPolicy;
+        this.encounters = encounters;
         this.audit = audit;
         this.clock = clock;
     }
@@ -129,7 +138,7 @@ public class AppointmentService {
             throw new ApiException(ErrorCode.VALIDATION_FAILED,
                 "The reason can be at most " + Appointment.MAX_REASON_LENGTH + " characters.");
         }
-        Instant now = clock.instant();
+        Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
         boolean late = lateCancellation.isLate(now, appointment.getSlotStart());
         appointment.cancel(cleaned, now, actingUserId, late);
         flush(appointment);
@@ -140,6 +149,35 @@ public class AppointmentService {
             .detail("slotStart", appointment.getSlotStart().toString())
             .detail("lateCancellation", late));
         return AppointmentView.from(appointment);
+    }
+
+    @Transactional
+    public CheckInResult checkIn(long actingUserId, long appointmentId, long expectedVersion) {
+        Appointment appointment = load(appointmentId);
+        requireVersion(appointment, expectedVersion);
+        requireBooked(appointment, "checked in");
+        PatientRef patient = patients.find(appointment.getPatientId())
+            .orElseThrow(() -> new ApiException(ErrorCode.RESOURCE_NOT_FOUND, "Patient not found."));
+        if (!patient.active()) {
+            throw new ApiException(ErrorCode.BUSINESS_RULE_VIOLATION, "An inactive patient cannot be checked in.");
+        }
+        switch (checkInPolicy.timing(clock.instant(), appointment.getSlotStart(), appointment.getSlotEnd())) {
+            case TOO_EARLY -> throw new ApiException(ErrorCode.BUSINESS_RULE_VIOLATION,
+                "Check-in is not open yet for this appointment.");
+            case TOO_LATE -> throw new ApiException(ErrorCode.BUSINESS_RULE_VIOLATION,
+                "The check-in window for this appointment has passed.");
+            case OPEN -> { }
+        }
+        appointment.checkIn();
+        flush(appointment);
+        EncounterView encounter = encounters.open(actingUserId, appointment.getId(), appointment.getPatientId(),
+            appointment.getProviderId());
+        audit.record(AuditEntry.of(AuditAction.APPOINTMENT_CHECKED_IN, AuditOutcome.SUCCESS)
+            .on("APPOINTMENT", appointment.getId())
+            .patient(appointment.getPatientId())
+            .detail("providerId", appointment.getProviderId())
+            .detail("encounterId", encounter.encounterId()));
+        return new CheckInResult(AppointmentView.from(appointment), encounter);
     }
 
     @Transactional(readOnly = true)
@@ -154,9 +192,13 @@ public class AppointmentService {
 
     private static void requireVersion(Appointment appointment, long expectedVersion) {
         if (appointment.getVersion() != expectedVersion) {
-            throw new ApiException(ErrorCode.OPTIMISTIC_LOCK_CONFLICT,
-                "The appointment was changed by someone else. Reload it and try again.");
+            throw staleVersion();
         }
+    }
+
+    private static ApiException staleVersion() {
+        return new ApiException(ErrorCode.OPTIMISTIC_LOCK_CONFLICT,
+            "The appointment was changed by someone else. Reload it and try again.");
     }
 
     private static void requireBooked(Appointment appointment, String action) {
@@ -172,6 +214,9 @@ public class AppointmentService {
         } catch (RuntimeException e) {
             if (isOverlap(e)) {
                 throw slotTaken();
+            }
+            if (e instanceof OptimisticLockingFailureException) {
+                throw staleVersion();
             }
             throw e;
         }
