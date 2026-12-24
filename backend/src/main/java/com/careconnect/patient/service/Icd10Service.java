@@ -1,6 +1,8 @@
 package com.careconnect.patient.service;
 
 import java.util.List;
+import java.util.Locale;
+import java.util.Optional;
 
 import com.careconnect.common.error.ApiException;
 import com.careconnect.common.error.ErrorCode;
@@ -30,5 +32,13 @@ public class Icd10Service {
         }
         return codes.findTop20ByCodeStartingWithIgnoreCaseOrDescriptionContainingIgnoreCaseOrderByCode(q, q)
             .stream().map(Icd10View::from).toList();
+    }
+
+    @Transactional(readOnly = true)
+    public Optional<Icd10View> find(String code) {
+        if (code == null || code.isBlank()) {
+            return Optional.empty();
+        }
+        return codes.findById(code.trim().toUpperCase(Locale.ROOT)).map(Icd10View::from);
     }
 }
